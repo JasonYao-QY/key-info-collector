@@ -10,10 +10,11 @@
 // popup can show something useful.
 
 // --- Model is a constant near the top so it's trivially swappable. ----------
-const MODEL = "claude-haiku-4-5-20251001"; // fast + cheap, plenty for extraction
-const MAX_TOKENS = 1024; // the schema is small; this is generous
+const MODEL = "claude-haiku-5-5"; // fast + cheap, plenty for extraction
+const EFFORT = "low"; // extraction is simple; keeps thinking short and replies fast
+const MAX_TOKENS = 4096; // covers the model's thinking as well as the JSON
 const API_URL = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_VERSION = "2023-06-01";
+const ANTHROPIC_VERSION = "2026-10-21";
 
 const VALID_CATEGORIES = [
   "schedule",
@@ -24,6 +25,44 @@ const VALID_CATEGORIES = [
   "news",
   "other"
 ];
+
+// --- Output schema (§5). ----------------------------------------------------
+// Sent as a structured output format, so the API holds the reply to this shape.
+// Every property is required: the model may skip optional ones.
+const STRING_ARRAY = { type: "array", items: { type: "string" } };
+const OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    category: { type: "string", enum: VALID_CATEGORIES },
+    categoryLabel: { type: "string" },
+    title: { type: "string" },
+    tldr: { type: "string" },
+    keyPoints: STRING_ARRAY,
+    fields: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          value: { type: "string" }
+        },
+        required: ["label", "value"],
+        additionalProperties: false
+      }
+    },
+    actions: STRING_ARRAY
+  },
+  required: [
+    "category",
+    "categoryLabel",
+    "title",
+    "tldr",
+    "keyPoints",
+    "fields",
+    "actions"
+  ],
+  additionalProperties: false
+};
 
 // --- System prompt (§6). ----------------------------------------------------
 const SYSTEM_PROMPT = `You extract the essentials of a webpage for a reader who wants minimum effort — think someone with ADHD, a senior, or anyone impatient about reading or navigating pages. Your goal is "things done once and for all": give them just the essentials so they don't have to read the page.
@@ -39,7 +78,7 @@ Do the following in a SINGLE response:
    - "news": news articles or opinion pieces
    - "other": anything that doesn't clearly fit above
 
-2. Write at a plain, everyday reading level. No jargon.
+2. Write at a plain, everyday reading level. No jargon. Use plain text only, no Markdown.
 
 3. Fill out every field of the schema:
    - "category": one of the seven values above.
@@ -54,24 +93,12 @@ Do the following in a SINGLE response:
        * news      -> Source, Date, Author (when available)
        * informative/interactive/other -> sensible analogous fields, or []
    - "actions": optional suggested next steps, especially for "schedule" and
-     "interactive" pages (e.g. "Add to calendar", "Reply to confirm"). Use [] if none.
-
-Return ONLY valid JSON matching this exact shape — no Markdown, no code fences, no commentary:
-
-{
-  "category": "schedule|recipe|informative|interactive|product|news|other",
-  "categoryLabel": "string",
-  "title": "string",
-  "tldr": "string",
-  "keyPoints": ["string"],
-  "fields": [{ "label": "string", "value": "string" }],
-  "actions": ["string"]
-}`;
+     "interactive" pages (e.g. "Add to calendar", "Reply to confirm"). Use [] if none.`;
 
 // --- Helpers ----------------------------------------------------------------
 
-// Strip Markdown code fences before JSON.parse — the model occasionally wraps
-// JSON in ```json ... ``` even when told not to.
+// Strip Markdown code fences before JSON.parse. Structured outputs shouldn't
+// produce them; this is a safety net, and helps backends without that feature.
 function stripCodeFences(text) {
   let t = (text || "").trim();
   // Opening fence, optionally tagged with a language (```json).
@@ -83,9 +110,9 @@ function stripCodeFences(text) {
 
 // Coerce the parsed object into the schema shape so the popup can trust it.
 function normalize(parsed) {
-  const category = VALID_CATEGORIES.includes(parsed.category)
-    ? parsed.category
-    : "other";
+  // The API guarantees an enum value but not its capitalization.
+  const rawCategory = String(parsed.category ?? "").trim().toLowerCase();
+  const category = VALID_CATEGORIES.includes(rawCategory) ? rawCategory : "other";
 
   const asStringArray = (v) =>
     Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()) : [];
@@ -109,6 +136,21 @@ function normalize(parsed) {
     fields,
     actions: asStringArray(parsed.actions)
   };
+}
+
+// Only a normal finish ("end_turn") guarantees complete JSON, so turn every
+// other stop reason into a message that says what actually happened.
+function checkStopReason(stopReason) {
+  if (stopReason === "end_turn") return;
+  if (stopReason === "refusal") {
+    throw new Error(
+      "Claude declined to summarize this page, so you'll need to read this one yourself."
+    );
+  }
+  if (stopReason === "max_tokens") {
+    throw new Error("The summary was too long and got cut off. Try again.");
+  }
+  throw new Error(`The model stopped early (${stopReason}). Try again.`);
 }
 
 // Build the user-turn content. Text is always included; an optional image is
@@ -168,6 +210,10 @@ export async function summarize(extracted, opts = {}) {
     model: MODEL,
     max_tokens: MAX_TOKENS,
     system: SYSTEM_PROMPT,
+    output_config: {
+      effort: EFFORT,
+      format: { type: "json_schema", schema: OUTPUT_SCHEMA }
+    },
     messages: [
       {
         role: "user",
@@ -218,8 +264,10 @@ export async function summarize(extracted, opts = {}) {
   }
 
   const data = await response.json();
+  checkStopReason(data.stop_reason);
 
-  // Concatenate any text blocks in the response.
+  // Concatenate the text blocks. The reply can start with "thinking" blocks,
+  // which are skipped.
   const rawText = Array.isArray(data.content)
     ? data.content
         .filter((b) => b && b.type === "text" && typeof b.text === "string")
@@ -241,8 +289,12 @@ export async function summarize(extracted, opts = {}) {
     );
   }
 
-  return normalize(parsed);
+  const result = normalize(parsed ?? {});
+  if (!result.tldr && !result.keyPoints.length) {
+    throw new Error("The model didn't find anything to summarize on this page.");
+  }
+  return result;
 }
 
 // Exposed for potential reuse / testing of other backends.
-export const config = { MODEL, MAX_TOKENS, API_URL, ANTHROPIC_VERSION, VALID_CATEGORIES };
+export const config = { MODEL, EFFORT, MAX_TOKENS, API_URL, ANTHROPIC_VERSION, VALID_CATEGORIES };

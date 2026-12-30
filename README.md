@@ -85,7 +85,7 @@ popup (popup.html + popup.js)
 ### Configuration
 
 - **Model:** the Claude model is a constant near the top of
-  [`llm.js`](llm.js) (`MODEL = "claude-haiku-4-5-20251001"` — fast and cheap for
+  [`llm.js`](llm.js) (`MODEL = "claude-haiku-5-5"` — fast and cheap for
   extraction). Change that one line to swap models.
 - **Pluggable backend:** the rest of the extension only calls
   `summarize(extracted, opts)`. A different backend (e.g. a local model) can

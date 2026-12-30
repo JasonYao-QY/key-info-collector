@@ -14,20 +14,25 @@
 (() => {
   const MAX_TEXT_CHARS = 12000;
 
-  // Elements whose text is boilerplate / chrome rather than content.
-  const SKIP_SELECTORS = [
+  // Below this, a <main>/<article> region is probably an empty shell or a
+  // teaser, so we read the whole page instead.
+  const MIN_REGION_CHARS = 200;
+
+  // Elements whose text is boilerplate / chrome rather than content. <header>
+  // is handled separately in isSiteHeader(): inside an article it holds the
+  // title and key facts, not site chrome.
+  const SKIP_SELECTOR = [
     "script",
     "style",
     "noscript",
     "template",
     "svg",
     "nav",
-    "header",
     "footer",
     "aside",
     "[aria-hidden='true']",
     "[hidden]"
-  ];
+  ].join(",");
 
   function getMetaDescription() {
     const candidates = [
@@ -43,34 +48,106 @@
     return "";
   }
 
-  function extractText() {
-    // Prefer a <main> / <article> region when present — it usually holds the
-    // real content and skips the surrounding chrome. Fall back to <body>.
-    const root =
-      document.querySelector("main") ||
-      document.querySelector("article") ||
-      document.body;
+  // A page-level <header> is site chrome (logo, search, login) unless it carries
+  // the page's <h1>. A <header> inside the content is always kept.
+  function isSiteHeader(el) {
+    return (
+      el.localName === "header" &&
+      !el.closest("main, article, section") &&
+      !el.querySelector("h1")
+    );
+  }
 
-    if (!root) return "";
+  // Append the visible text under `node` to `out`, with a newline around each
+  // block and a tab after each table cell.
+  //
+  // This reads the LIVE page and never modifies it. innerText isn't usable here:
+  // on a cloned (unrendered) node it ignores CSS, so hidden text leaks in and
+  // line breaks vanish; on the live node it can't leave out the boilerplate.
+  function collectText(node, out) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const style = getComputedStyle(node.parentElement);
+      if (style.visibility !== "visible") return;
+      const keepsLineBreaks = style.whiteSpace.startsWith("pre");
+      out.push(keepsLineBreaks ? node.data : node.data.replace(/\s+/g, " "));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.localName === "br") {
+      out.push("\n");
+      return;
+    }
+    if (node.matches(SKIP_SELECTOR) || isSiteHeader(node)) return;
 
-    // Clone so we can strip boilerplate without touching the live page.
-    const clone = root.cloneNode(true);
-    clone.querySelectorAll(SKIP_SELECTORS.join(",")).forEach((el) => el.remove());
+    // display:contents elements have no box of their own, so checkVisibility()
+    // reports false for them even though their children are shown.
+    const { display } = getComputedStyle(node);
+    if (display !== "contents" && !node.checkVisibility()) return;
 
-    // innerText respects visibility and gives reasonable line breaks.
-    const raw = clone.innerText || "";
+    // Closed dropdowns don't render their options, but the choices (sizes, dates)
+    // are often key info.
+    if (node.localName === "select") {
+      out.push(` ${[...node.options].map((o) => o.label).join(", ")} `);
+      return;
+    }
 
+    // A collapsed <details> only shows its summary.
+    const collapsed = node.localName === "details" && !node.open;
+    const children = collapsed
+      ? node.querySelectorAll(":scope > summary")
+      : node.childNodes;
+
+    const isCell = display === "table-cell";
+    const isInline = display.startsWith("inline") || display === "contents";
+    const isBlock = !isCell && !isInline;
+
+    if (isBlock) out.push("\n");
+    children.forEach((child) => collectText(child, out));
+    if (isBlock) out.push("\n");
+    else if (isCell) out.push("\t");
+    else if (display.startsWith("inline-")) out.push(" ");
+  }
+
+  function readText(root) {
+    const out = [];
+    collectText(root, out);
     // Collapse runs of blank lines and trailing whitespace into something
     // compact and readable for the model.
-    const cleaned = raw
+    return out
+      .join("")
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter((line) => line.length > 0)
       .join("\n");
+  }
 
-    return cleaned.length > MAX_TEXT_CHARS
-      ? cleaned.slice(0, MAX_TEXT_CHARS)
-      : cleaned;
+  // Visible elements matching `selector` (outermost only, so comments nested in
+  // an article don't count as articles), as text, longest first.
+  function readRegions(selector) {
+    return [...document.querySelectorAll(selector)]
+      .filter((el) => !el.parentElement.closest(selector) && el.checkVisibility())
+      .map(readText)
+      .sort((a, b) => b.length - a.length);
+  }
+
+  // Prefer <main>, then a dominant <article>, then the whole page.
+  function pickContent() {
+    const [main = ""] = readRegions("main, [role='main']");
+    if (main.length >= MIN_REGION_CHARS) return main;
+
+    // One article outweighing all the others is the page's subject. Several of
+    // similar size are a feed or listing, where the whole page is the content.
+    const [article = "", ...others] = readRegions("article");
+    const othersLength = others.reduce((sum, text) => sum + text.length, 0);
+    if (article.length >= MIN_REGION_CHARS && article.length >= othersLength) {
+      return article;
+    }
+
+    return document.body ? readText(document.body) : "";
+  }
+
+  function extractText() {
+    return pickContent().slice(0, MAX_TEXT_CHARS);
   }
 
   return {
