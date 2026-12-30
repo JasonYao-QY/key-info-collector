@@ -26,6 +26,12 @@
   box-sizing: border-box;
 }
 
+/* popup.js switches states with the `hidden` attribute. Any `display` rule below
+   would otherwise override it and show every state at once. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;

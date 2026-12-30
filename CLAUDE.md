@@ -101,7 +101,8 @@ tab. It returns:
 
 - `text`: visible page text. Trim/limit to a sane size (e.g. cap at ~12k chars,
   strip script/style/nav boilerplate where reasonable). Don't over-engineer
-  readability; a simple `document.body.innerText` clean-up is fine for v1.
+  readability. Read the **live** page without modifying it: `innerText` on a
+  cloned node ignores CSS, so it includes hidden text and loses line breaks.
 
 - **Screenshot stub:** `background.js` has a `captureVisibleTab` function gated
   behind a `multimodal` setting (**default off**). `llm.js` accepts an optional
@@ -130,9 +131,14 @@ Popup rendering rules:
 - Render `fields` as a card **when non-empty**.
 - Render `actions` as a checklist **when present**.
 
-**Defensive parsing:** strip Markdown code fences before `JSON.parse` — the
-model occasionally wraps JSON in ```` ```json ```` even when told not to. Parse
-in a try/catch and show a friendly error in the popup on failure.
+The schema is sent as a structured output format (`output_config.format`), with
+every property required.
+
+**Defensive parsing:** check `stop_reason` first and only parse on `end_turn`;
+`refusal` and `max_tokens` each get their own message. Compare `category`
+case-insensitively. Still strip Markdown code fences before `JSON.parse` as a
+safety net, parse in a try/catch, and show a friendly error in the popup on
+failure.
 
 ---
 
@@ -148,7 +154,12 @@ Tell the model:
   - `schedule` → Event / Date / Time / Location
   - `recipe`   → Time / Servings / Ingredient count
   - (analogous sensible fields for the others)
-- Return ONLY valid JSON matching the schema — no Markdown, no commentary.
+- Only state what the page says; never guess a price, date, time or number.
+  Leave out any field the page gives no specific value for (no "Not shown" or
+  "Varies" filler). `product` fields describe one product, so store homepages,
+  category pages and search results get `[]`.
+- Use plain text in every value, no Markdown (the popup shows text as is). The
+  JSON shape itself is enforced by `output_config.format`, not by the prompt.
 
 ---
 
@@ -157,14 +168,16 @@ Tell the model:
 - Endpoint: `POST https://api.anthropic.com/v1/messages`
 - Required headers:
   - `x-api-key: <user key from chrome.storage.local>`
-  - `anthropic-version: 2023-06-01`
+  - `anthropic-version: 2026-10-21`
   - `content-type: application/json`
   - `anthropic-dangerous-direct-browser-access: true`  ← needed for direct
     calls from a browser/extension context (enables CORS).
-- Body: `{ model, max_tokens, system, messages }`.
-  - `model`: default `claude-haiku-4-5-20251001` (fast + cheap for extraction).
+- Body: `{ model, max_tokens, system, output_config, messages }`.
+  - `model`: default `claude-haiku-5-5` (fast + cheap for extraction).
     Make it a constant near the top of `llm.js` so it's trivially swappable.
-  - `max_tokens`: ~1024 is plenty for this schema.
+  - `max_tokens`: 4096. The model thinks by default and thinking counts toward
+    this limit, so don't size it for the JSON alone.
+  - `output_config`: `effort: "low"` plus the §5 schema as `format`.
   - `system`: the §6 prompt.
   - `messages`: one user turn containing the extracted page text (and, when the
     multimodal stub is later enabled, an image content block).
