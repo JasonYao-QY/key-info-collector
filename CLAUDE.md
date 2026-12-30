@@ -154,6 +154,10 @@ Tell the model:
   - `schedule` → Event / Date / Time / Location
   - `recipe`   → Time / Servings / Ingredient count
   - (analogous sensible fields for the others)
+- Only state what the page says; never guess a price, date, time or number.
+  Leave out any field the page gives no specific value for (no "Not shown" or
+  "Varies" filler). `product` fields describe one product, so store homepages,
+  category pages and search results get `[]`.
 - Use plain text in every value, no Markdown (the popup shows text as is). The
   JSON shape itself is enforced by `output_config.format`, not by the prompt.
 

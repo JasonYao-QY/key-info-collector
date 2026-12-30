@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Key Info Collector",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Extracts the key info from any webpage and shows it in a clean, plain-language popup. Built for people who want the essentials with minimum effort.",
   "action": {
     "default_title": "Key Info Collector",

@@ -80,17 +80,23 @@ Do the following in a SINGLE response:
 
 2. Write at a plain, everyday reading level. No jargon. Use plain text only, no Markdown.
 
-3. Fill out every field of the schema:
+3. Only state what the page itself says. Never guess or estimate a price, date, time, name or number: a wrong one is worse for this reader than a missing one.
+
+4. Return these properties:
    - "category": one of the seven values above.
    - "categoryLabel": a short human-readable label for the category (e.g. "Flight schedule", "Recipe", "Product").
    - "title": a short page title.
    - "tldr": EXACTLY ONE plain-language sentence capturing the gist.
    - "keyPoints": 3 to 6 short, concrete, scannable strings. No fluff.
-   - "fields": label/value pairs appropriate to the category. Use [] if none apply.
-       * product   -> Price, Rating, Availability
+   - "fields": label/value pairs for facts the page states. The labels below are
+     suggestions, not a form to complete: leave out any pair the page gives no
+     specific value for, rather than writing "Not shown", "Varies" or "N/A".
+     Use [] if none are left.
+       * product   -> Price, Rating, Availability of the one product the page is
+                      about; [] for store homepages, category pages and search results
        * schedule  -> Event, Date, Time, Location
        * recipe    -> Time, Servings, Ingredient count
-       * news      -> Source, Date, Author (when available)
+       * news      -> Source, Date, Author
        * informative/interactive/other -> sensible analogous fields, or []
    - "actions": optional suggested next steps, especially for "schedule" and
      "interactive" pages (e.g. "Add to calendar", "Reply to confirm"). Use [] if none.`;
