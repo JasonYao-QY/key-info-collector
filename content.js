@@ -30,7 +30,6 @@
     "nav",
     "footer",
     "aside",
-    "[aria-hidden='true']",
     "[hidden]"
   ].join(",");
 
@@ -58,6 +57,49 @@
     );
   }
 
+  // aria-hidden usually marks decoration or duplicate text. But sites also set it
+  // on everything behind an open dialog (cookie banner, sign-up prompt), and that
+  // is the page the reader wants summarized.
+  function isDecoration(el) {
+    const mainContent = "main, [role='main'], h1";
+    return (
+      el.matches("[aria-hidden='true']") &&
+      !el.matches(mainContent) &&
+      !el.querySelector(mainContent)
+    );
+  }
+
+  function isBoilerplate(el) {
+    return el.matches(SKIP_SELECTOR) || isSiteHeader(el) || isDecoration(el);
+  }
+
+  // Whether the page shows a gap between the text in `el` and the text after it.
+  // Prices and headlines are often split into touching boxes ("$24" + ".99") that
+  // read as one word, so a separate box alone doesn't mean a separate word.
+  function hasGapAfter(el) {
+    const range = document.createRange();
+    const rectsOf = (node) => {
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].filter((rect) => rect.width > 0);
+    };
+
+    const last = rectsOf(el).pop();
+    if (!last) return false;
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    walker.currentNode = el;
+    while (walker.nextNode()) {
+      if (el.contains(walker.currentNode)) continue;
+      const [next] = rectsOf(walker.currentNode);
+      if (!next) continue; // not rendered
+      const onOtherLine = next.top >= last.bottom || next.bottom <= last.top;
+      const gap = Math.max(next.left - last.right, last.left - next.right);
+      // A normal space is about a quarter of the font size.
+      return onOtherLine || gap > parseFloat(getComputedStyle(el).fontSize) * 0.2;
+    }
+    return false;
+  }
+
   // Append the visible text under `node` to `out`, with a newline around each
   // block and a tab after each table cell.
   //
@@ -77,7 +119,6 @@
       out.push("\n");
       return;
     }
-    if (node.matches(SKIP_SELECTOR) || isSiteHeader(node)) return;
 
     // display:contents elements have no box of their own, so checkVisibility()
     // reports false for them even though their children are shown.
@@ -102,10 +143,15 @@
     const isBlock = !isCell && !isInline;
 
     if (isBlock) out.push("\n");
-    children.forEach((child) => collectText(child, out));
+    // Checked here rather than on `node`, so the region we chose to read is never
+    // skipped itself.
+    children.forEach((child) => {
+      const skip = child.nodeType === Node.ELEMENT_NODE && isBoilerplate(child);
+      if (!skip) collectText(child, out);
+    });
     if (isBlock) out.push("\n");
     else if (isCell) out.push("\t");
-    else if (display.startsWith("inline-")) out.push(" ");
+    else if (display.startsWith("inline-") && hasGapAfter(node)) out.push(" ");
   }
 
   function readText(root) {
@@ -130,10 +176,14 @@
       .sort((a, b) => b.length - a.length);
   }
 
-  // Prefer <main>, then a dominant <article>, then the whole page.
+  // Prefer <main>. Without one, use a dominant <article>. Otherwise read the
+  // whole page.
   function pickContent() {
     const [main = ""] = readRegions("main, [role='main']");
     if (main.length >= MIN_REGION_CHARS) return main;
+    // A short <main> may be the real content (a booking confirmation), so read the
+    // whole page, which includes it, rather than an <article> that doesn't.
+    if (main) return readText(document.body);
 
     // One article outweighing all the others is the page's subject. Several of
     // similar size are a feed or listing, where the whole page is the content.
